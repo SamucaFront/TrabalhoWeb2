@@ -2,10 +2,16 @@ package com.example.appexemplo.ui
 
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.appexemplo.LoanDao
+import com.example.appexemplo.LoanEntity
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
+
 
 enum class LoanStatus { ATIVO, PAGO }
 
@@ -21,13 +27,33 @@ data class Loan(
     var dataBaixa: String? = null
 )
 
-class MainViewModel : ViewModel() {
+class MainViewModel(private val loanDao: LoanDao) : ViewModel() {
 
-    val listaDeEmprestimos = mutableStateListOf<Loan>()
+    var listaDeEmprestimos by mutableStateOf<List<Loan>>(emptyList())
+        private set
 
     private val dateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
 
-    // ── DERIVADOS ────────────────────────────────────────────────
+    init {
+        viewModelScope.launch {
+            loanDao.getAllLoans().collect { entities ->
+                listaDeEmprestimos = entities.map { entity ->
+                    Loan(
+                        id = entity.id,
+                        devedor = entity.clientName,
+                        valorEmprestado = entity.value,
+                        valorComJuros = entity.valorComJuros,
+                        juros = entity.juros,
+                        dataEmprestimo = entity.date,
+                        dataPagamento = entity.dataPagamento,
+                        status = if (entity.isPaid) LoanStatus.PAGO else LoanStatus.ATIVO,
+                        dataBaixa = entity.dataBaixa
+                    )
+                }
+            }
+        }
+    }
+
     val totalEmprestado by derivedStateOf {
         listaDeEmprestimos.sumOf { it.valorEmprestado }
     }
@@ -58,7 +84,6 @@ class MainViewModel : ViewModel() {
         listaDeEmprestimos.count { it.status == LoanStatus.PAGO }
     }
 
-    // ── OPERAÇÕES ────────────────────────────────────────────────
     fun adicionarEmprestimo(
         devedor: String,
         valorEmprestado: String,
@@ -69,36 +94,55 @@ class MainViewModel : ViewModel() {
         val juros = jurosPercent.replace(",", ".").toDoubleOrNull() ?: 0.0
         val valorFinal = valor * (1 + juros / 100)
 
-        val novoId = if (listaDeEmprestimos.isEmpty()) 1
-        else (listaDeEmprestimos.maxOfOrNull { it.id } ?: 0) + 1
-
-        listaDeEmprestimos.add(
-            Loan(
-                id = novoId,
-                devedor = devedor.trim(),
-                valorEmprestado = valor,
+        viewModelScope.launch {
+            val entity = LoanEntity(
+                clientName = devedor.trim(),
+                value = valor,
                 valorComJuros = valorFinal,
                 juros = juros,
-                dataEmprestimo = dateFormat.format(Date()),
+                date = dateFormat.format(Date()),
                 dataPagamento = dataPagamento,
-                status = LoanStatus.ATIVO
+                isPaid = false,
+                dataBaixa = null
             )
-        )
+            loanDao.insertLoan(entity)
+        }
     }
 
     fun darBaixa(id: Int) {
-        val index = listaDeEmprestimos.indexOfFirst { it.id == id }
-        if (index != -1) {
-            val loan = listaDeEmprestimos[index]
-            listaDeEmprestimos[index] = loan.copy(
-                status = LoanStatus.PAGO,
+        val loan = listaDeEmprestimos.find { it.id == id } ?: return
+        viewModelScope.launch {
+            val entity = LoanEntity(
+                id = loan.id,
+                clientName = loan.devedor,
+                value = loan.valorEmprestado,
+                valorComJuros = loan.valorComJuros,
+                juros = loan.juros,
+                date = loan.dataEmprestimo,
+                dataPagamento = loan.dataPagamento,
+                isPaid = true,
                 dataBaixa = dateFormat.format(Date())
             )
+            loanDao.insertLoan(entity)
         }
     }
 
     fun removerEmprestimo(id: Int) {
-        listaDeEmprestimos.removeAll { it.id == id }
+        val loan = listaDeEmprestimos.find { it.id == id } ?: return
+        viewModelScope.launch {
+            val entity = LoanEntity(
+                id = loan.id,
+                clientName = loan.devedor,
+                value = loan.valorEmprestado,
+                valorComJuros = loan.valorComJuros,
+                juros = loan.juros,
+                date = loan.dataEmprestimo,
+                dataPagamento = loan.dataPagamento,
+                isPaid = loan.status == LoanStatus.PAGO,
+                dataBaixa = loan.dataBaixa
+            )
+            loanDao.deleteLoan(entity)
+        }
     }
 
     fun getLoanById(id: Int): Loan? = listaDeEmprestimos.find { it.id == id }
